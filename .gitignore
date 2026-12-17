@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# 临时文件
+*.log
+*.tmp
+
+# 签名材料绝不入库
+*.p12
+*.p7b
+*.cer
+*.csr
+*.keystore
+*.jks
+signing/

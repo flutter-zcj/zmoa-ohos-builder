@@ -1,0 +1,256 @@
+name: HarmonyOS .app Build
+
+# 在 macOS runner 上构建并签名 zmoa 的 HarmonyOS release .app（App Pack，用于 AGC 上架）。
+# 源码来自 src-cache release 的 src-zmoa-ohos.tar.gz（保留 /Users/zcj/... 绝对路径，覆盖
+# pubspec 里 18 个 path: 依赖闭包），因为工程在局域网 GitLab，runner 够不着。
+# 签名材料来自 secrets：OHOS_KEYSTORE_B64 / OHOS_PROFILE_B64 / OHOS_CERT_B64 /
+# OHOS_STORE_PASSWORD / OHOS_KEY_PASSWORD / OHOS_KEY_ALIAS。
+# Command Line Tools for HarmonyOS 安装包来自 release cli-tools 的 zip 资产（或 secret OHOS_CLI_TOOLS_URL）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: '构建标识（用于产物文件名）'
+        required: false
+        default: 'release'
+        type: string
+      source_tag:
+        description: '源码快照 release tag'
+        required: false
+        default: 'src-cache'
+        type: string
+      source_asset:
+        description: '源码快照文件名'
+        required: false
+        default: 'src-zmoa-ohos.tar.gz'
+        type: string
+      cli_tools_tag:
+        description: '命令行工具 release tag'
+        required: false
+        default: 'cli-tools'
+        type: string
+      cli_tools_asset:
+        description: 'Command Line Tools zip 文件名（macOS 版，需匹配 runner 架构）'
+        required: false
+        default: 'commandline-tools-mac-arm64-26.0.0.865.zip'
+        type: string
+      project_path:
+        description: '工程绝对路径（快照解包后）'
+        required: false
+        default: '/Users/zcj/D/work_zbcx/harmonyos/code/zmoa'
+        type: string
+      build_name:
+        description: '版本名 versionName（如 4.1.6）'
+        required: false
+        default: '4.1.6'
+        type: string
+      build_number:
+        description: '版本号 versionCode（如 1000001）'
+        required: false
+        default: '1000001'
+        type: string
+      runner:
+        description: 'runner 标签（macos-15=arm64；若命令行工具只有 x64 可改 macos-15-intel）'
+        required: false
+        default: 'macos-15'
+        type: string
+      release_tag:
+        description: '产物发布到的 release tag'
+        required: false
+        default: 'ohos-latest'
+        type: string
+
+permissions:
+  contents: write   # 下载快照 / 命令行工具，上传 .app 到 release
+
+concurrency:
+  group: ohos-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 快照保留 /Users/zcj/D/... 绝对路径（path: 依赖闭包）。macOS runner 的 home 是
+      # /Users/runner，故需 sudo 建目录并以 root 解包，再把属主改回 runner。
+      - name: Restore source snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SRC_TAG: ${{ inputs.source_tag }}
+          SRC_ASSET: ${{ inputs.source_asset }}
+          PROJECT: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /Users
+          mkdir -p "$RUNNER_TEMP/src"
+          gh release download "$SRC_TAG" -R "$GITHUB_REPOSITORY" \
+            -p "$SRC_ASSET" -D "$RUNNER_TEMP/src" --clobber
+          sudo tar -xzf "$RUNNER_TEMP/src/$SRC_ASSET" -C /
+          sudo chown -R "$(id -u):$(id -g)" /Users/zcj
+          test -f "$PROJECT/pubspec.yaml"
+          echo "源码已恢复到 $PROJECT"
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Command Line Tools for HarmonyOS：内嵌 SDK + hvigorw + ohpm + node。
+      # 优先用 secret OHOS_CLI_TOOLS_URL 直链下载，否则从本仓库 release cli-tools 取 zip。
+      - name: Install Command Line Tools for HarmonyOS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLI_URL: ${{ secrets.OHOS_CLI_TOOLS_URL }}
+          CLI_TAG: ${{ inputs.cli_tools_tag }}
+          CLI_ASSET: ${{ inputs.cli_tools_asset }}
+        run: |
+          set -euo pipefail
+          CLI_DIR="$RUNNER_TEMP/command-line-tools"
+          mkdir -p "$CLI_DIR" "$RUNNER_TEMP/cli-dl"
+          ZIP="$RUNNER_TEMP/cli-dl/cli.zip"
+          if [ -n "${CLI_URL:-}" ]; then
+            curl -fL --retry 3 -o "$ZIP" "$CLI_URL"
+          else
+            gh release download "$CLI_TAG" -R "$GITHUB_REPOSITORY" \
+              -p "$CLI_ASSET" -D "$RUNNER_TEMP/cli-dl" --clobber
+            mv "$RUNNER_TEMP/cli-dl/$CLI_ASSET" "$ZIP"
+          fi
+          unzip -q "$ZIP" -d "$CLI_DIR"
+          CLI_ROOT=$(dirname "$(dirname "$(find "$CLI_DIR" -type f -name hvigorw | head -1)")")
+          echo "CLI_ROOT=$CLI_ROOT"
+          test -d "$CLI_ROOT/sdk"
+          {
+            echo "COMMANDLINE_TOOL_DIR=$CLI_ROOT"
+            echo "DEVECO_SDK_HOME=$CLI_ROOT/sdk"
+            echo "HOS_SDK_HOME=$CLI_ROOT/sdk"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$CLI_ROOT/bin"
+            echo "$CLI_ROOT/hvigor/bin"
+            echo "$CLI_ROOT/ohpm/bin"
+            [ -d "$CLI_ROOT/tool/node/bin" ] && echo "$CLI_ROOT/tool/node/bin"
+            [ -d "$CLI_ROOT/node/bin" ] && echo "$CLI_ROOT/node/bin"
+          } >> "$GITHUB_PATH"
+
+      # 与本地一致的 flutter_flutter 分支（oh-3.44.9-release）
+      - name: Install Flutter (ohos fork)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 -b oh-3.44.9-release \
+            https://gitcode.com/CPF-Flutter/flutter_flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
+          flutter --version
+
+      - name: Restore signing materials
+        env:
+          KEYSTORE_B64: ${{ secrets.OHOS_KEYSTORE_B64 }}
+          PROFILE_B64: ${{ secrets.OHOS_PROFILE_B64 }}
+          CERT_B64: ${{ secrets.OHOS_CERT_B64 }}
+          STORE_PASSWORD: ${{ secrets.OHOS_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.OHOS_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OHOS_KEY_ALIAS }}
+          PROJECT: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          SIGN_DIR="$RUNNER_TEMP/signing"
+          mkdir -p "$SIGN_DIR"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGN_DIR/oa.p12"
+          printf '%s' "$PROFILE_B64" | base64 -d > "$SIGN_DIR/oa.p7b"
+          printf '%s' "$CERT_B64" | base64 -d > "$SIGN_DIR/oa.cer"
+          python3 - "$PROJECT" "$SIGN_DIR" <<'PY'
+          import json, os, sys
+          project, sign_dir = sys.argv[1], sys.argv[2]
+          profile = {
+              "app": {
+                  "signingConfigs": [{
+                      "name": "default",
+                      "type": "HarmonyOS",
+                      "material": {
+                          "storeFile": os.path.join(sign_dir, "oa.p12"),
+                          "storePassword": os.environ["STORE_PASSWORD"],
+                          "keyAlias": os.environ.get("KEY_ALIAS") or "key",
+                          "keyPassword": os.environ["KEY_PASSWORD"],
+                          "signAlg": "SHA256withECDSA",
+                          "profile": os.path.join(sign_dir, "oa.p7b"),
+                          "certpath": os.path.join(sign_dir, "oa.cer"),
+                      },
+                  }],
+                  "products": [{
+                      "name": "default",
+                      "signingConfig": "default",
+                      "targetSdkVersion": "26.0.0",
+                      "compatibleSdkVersion": "5.0.1(13)",
+                      "runtimeOS": "HarmonyOS",
+                  }],
+                  "buildModeSet": [{"name": "debug"}, {"name": "profile"}, {"name": "release"}],
+              },
+              "modules": [{
+                  "name": "entry",
+                  "srcPath": "./entry",
+                  "targets": [{"name": "default", "applyToProducts": ["default"]}],
+              }],
+          }
+          out = os.path.join(project, "ohos", "build-profile.json5")
+          with open(out, "w", encoding="utf-8") as f:
+              json.dump(profile, f, ensure_ascii=False, indent=2)
+          print("wrote", out)
+          PY
+
+      - name: Build release HAP and APP
+        working-directory: ${{ inputs.project_path }}
+        env:
+          BUILD_NAME: ${{ inputs.build_name }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          # WorkBuddy / 其它环境注入的 NODE_OPTIONS 会干扰 hvigor/ohpm
+          unset NODE_OPTIONS || true
+          # 清掉开发机遗留，让 flutter pub get / hvigor 用 runner 环境重新生成
+          rm -f .flutter-plugins .flutter-plugins-dependencies ohos/local.properties
+          rm -rf .dart_tool
+          flutter pub get
+          flutter build hap --release --target-platform ohos-arm64 --no-tree-shake-icons \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
+          cd ohos
+          hvigorw assembleApp --mode project -p product=default -p buildMode=release --no-daemon
+          ls -lh build/outputs/default/*.app
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zmoa-ohos-${{ inputs.build_id }}-${{ inputs.build_name }}
+          path: ${{ inputs.project_path }}/ohos/build/outputs/default/ohos-default-signed.app
+          if-no-files-found: error
+
+      - name: Publish .app to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT: ${{ inputs.project_path }}
+          BUILD_NAME: ${{ inputs.build_name }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          BUILD_ID: ${{ inputs.build_id }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          OUT="$RUNNER_TEMP/out/zmoa-${BUILD_NAME}-${BUILD_NUMBER}-${BUILD_ID}-signed.app"
+          cp "$PROJECT/ohos/build/outputs/default/ohos-default-signed.app" "$OUT"
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "HarmonyOS .app 产物" \
+              --notes "zmoa HarmonyOS release 签名 .app 产物"
+          fi
+          gh release upload "$TAG" "$OUT" -R "$GITHUB_REPOSITORY" --clobber
+          echo "已发布：$OUT"
