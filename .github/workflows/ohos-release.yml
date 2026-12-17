@@ -127,9 +127,10 @@ jobs:
             mv "$RUNNER_TEMP/cli-dl/$CLI_ASSET" "$ZIP"
           fi
           unzip -q "$ZIP" -d "$CLI_DIR"
-          CLI_ROOT=$(dirname "$(dirname "$(find "$CLI_DIR" -type f -name hvigorw | head -1)")")
+          # zip 顶层目录是 command-line-tools/，里面含 sdk/、hvigor/bin/hvigorw、ohpm/、tool/node
+          CLI_ROOT=$(dirname "$(find "$CLI_DIR" -maxdepth 3 -type d -name sdk | head -1)")
           echo "CLI_ROOT=$CLI_ROOT"
-          test -d "$CLI_ROOT/sdk"
+          test -d "$CLI_ROOT/sdk/default"
           {
             echo "COMMANDLINE_TOOL_DIR=$CLI_ROOT"
             echo "DEVECO_SDK_HOME=$CLI_ROOT/sdk"
@@ -139,8 +140,7 @@ jobs:
             echo "$CLI_ROOT/bin"
             echo "$CLI_ROOT/hvigor/bin"
             echo "$CLI_ROOT/ohpm/bin"
-            [ -d "$CLI_ROOT/tool/node/bin" ] && echo "$CLI_ROOT/tool/node/bin"
-            [ -d "$CLI_ROOT/node/bin" ] && echo "$CLI_ROOT/node/bin"
+            echo "$CLI_ROOT/tool/node/bin"
           } >> "$GITHUB_PATH"
 
       # 与本地一致的 flutter_flutter 分支（oh-3.44.9-release）。
