@@ -151,8 +151,20 @@ jobs:
           set -euo pipefail
           FLUTTER_DIR=/Users/zcj/D/work_zbcx/Android/env/flutter_flutter
           mkdir -p "$(dirname "$FLUTTER_DIR")"
-          git clone --depth 1 -b oh-3.44.9-release \
-            https://gitcode.com/CPF-Flutter/flutter_flutter.git "$FLUTTER_DIR"
+          # GitHub runner 访问国内 git 托管（gitcode/gitee）经常中途断流，加重试
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          OK=0
+          for i in 1 2 3 4 5; do
+            echo "=== flutter_flutter clone（第 $i 次尝试）==="
+            rm -rf "$FLUTTER_DIR"
+            if git clone --depth 1 -b oh-3.44.9-release \
+                 https://gitcode.com/CPF-Flutter/flutter_flutter.git "$FLUTTER_DIR"; then
+              OK=1; break
+            fi
+            sleep 30
+          done
+          [ "$OK" -eq 1 ] || { echo "flutter_flutter clone 重试 5 次仍失败"; exit 1; }
           # 浅克隆没有 tag，flutter_tools 会把 SDK 版本算成 0.0.0-unknown，
           # 导致 flutter pub get 版本求解失败（如 audioplayers 要求 >=3.3.0）。
           # 写入与本地一致的版本缓存，frameworkRevision 取实际 HEAD。
