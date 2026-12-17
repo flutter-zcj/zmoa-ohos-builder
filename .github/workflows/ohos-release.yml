@@ -251,10 +251,19 @@ jobs:
           set -euo pipefail
           # WorkBuddy / 其它环境注入的 NODE_OPTIONS 会干扰 hvigor/ohpm
           unset NODE_OPTIONS || true
+          # GitHub runner 访问 gitee/gitcode 经常中途断流（curl 18 early EOF），
+          # 用 HTTP/1.1 + 大缓冲降低断流概率，并对 pub get 做多次重试。
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
           # 清掉开发机遗留，让 flutter pub get / hvigor 用 runner 环境重新生成
           rm -f .flutter-plugins .flutter-plugins-dependencies ohos/local.properties
           rm -rf .dart_tool
-          flutter pub get
+          for i in 1 2 3 4 5; do
+            echo "=== flutter pub get（第 $i 次尝试）==="
+            if flutter pub get; then break; fi
+            if [ "$i" -eq 5 ]; then echo "pub get 重试 5 次仍失败"; exit 1; fi
+            sleep 30
+          done
           flutter build hap --release --target-platform ohos-arm64 --no-tree-shake-icons \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
           cd ohos
