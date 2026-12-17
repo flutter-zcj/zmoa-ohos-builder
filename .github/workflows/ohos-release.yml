@@ -153,6 +153,36 @@ jobs:
           mkdir -p "$(dirname "$FLUTTER_DIR")"
           git clone --depth 1 -b oh-3.44.9-release \
             https://gitcode.com/CPF-Flutter/flutter_flutter.git "$FLUTTER_DIR"
+          # 浅克隆没有 tag，flutter_tools 会把 SDK 版本算成 0.0.0-unknown，
+          # 导致 flutter pub get 版本求解失败（如 audioplayers 要求 >=3.3.0）。
+          # 写入与本地一致的版本缓存，frameworkRevision 取实际 HEAD。
+          mkdir -p "$FLUTTER_DIR/bin/cache"
+          cat > "$FLUTTER_DIR/bin/cache/flutter.version.json" <<'JSON'
+          {
+            "frameworkVersion": "3.52.0-0.1.pre",
+            "channel": "[user-branch]",
+            "repositoryUrl": "unknown source",
+            "frameworkRevision": "",
+            "frameworkCommitDate": "2026-12-15 15:53:38 +0800",
+            "engineRevision": "5a2a6a42cce67f965cf540fcecf616faca624aa1",
+            "engineCommitDate": "2026-07-31 18:31:59.000Z",
+            "engineContentHash": "b9499e4c25212536ba3a4eec4f5c1905fb3214fe",
+            "engineBuildDate": "2026-08-01 04:30:03.301",
+            "dartSdkVersion": "3.12.2",
+            "devToolsVersion": "2.57.0",
+            "flutterVersion": "3.52.0-0.1.pre"
+          }
+          JSON
+          REV=$(git -C "$FLUTTER_DIR" rev-parse HEAD)
+          python3 - "$FLUTTER_DIR/bin/cache/flutter.version.json" "$REV" <<'PY'
+          import json, sys
+          path, rev = sys.argv[1], sys.argv[2]
+          with open(path) as f:
+              data = json.load(f)
+          data["frameworkRevision"] = rev
+          with open(path, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
           echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
           export PATH="$FLUTTER_DIR/bin:$PATH"
           flutter --version
