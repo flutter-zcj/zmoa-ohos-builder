@@ -237,9 +237,11 @@ jobs:
           KEYSTORE_B64: ${{ secrets.OHOS_KEYSTORE_B64 }}
           PROFILE_B64: ${{ secrets.OHOS_PROFILE_B64 }}
           CERT_B64: ${{ secrets.OHOS_CERT_B64 }}
-          STORE_PASSWORD: ${{ secrets.OHOS_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.OHOS_KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.OHOS_KEY_ALIAS }}
+          # hvigor 只接受 DevEco 加密的密码串（>=32 hex），并要求在 p12 同级目录
+          # 存在 material/ 签名材料（fd/ac/ce，纯文件内容、无机器绑定，可随仓库迁移）。
+          MATERIAL_B64: ${{ secrets.OHOS_MATERIAL_B64 }}
+          STORE_PASSWORD_ENC: ${{ secrets.OHOS_STORE_PASSWORD_ENC }}
+          KEY_PASSWORD_ENC: ${{ secrets.OHOS_KEY_PASSWORD_ENC }}
           PROJECT: ${{ inputs.project_path }}
         run: |
           set -euo pipefail
@@ -248,6 +250,8 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGN_DIR/oa.p12"
           printf '%s' "$PROFILE_B64" | base64 -d > "$SIGN_DIR/oa.p7b"
           printf '%s' "$CERT_B64" | base64 -d > "$SIGN_DIR/oa.cer"
+          printf '%s' "$MATERIAL_B64" | base64 -d | tar -xzf - -C "$SIGN_DIR"
+          test -d "$SIGN_DIR/material/fd" && test -d "$SIGN_DIR/material/ac" && test -d "$SIGN_DIR/material/ce"
           python3 - "$PROJECT" "$SIGN_DIR" <<'PY'
           import json, os, sys
           project, sign_dir = sys.argv[1], sys.argv[2]
@@ -258,9 +262,10 @@ jobs:
                       "type": "HarmonyOS",
                       "material": {
                           "storeFile": os.path.join(sign_dir, "oa.p12"),
-                          "storePassword": os.environ["STORE_PASSWORD"],
-                          "keyAlias": os.environ.get("KEY_ALIAS") or "key",
-                          "keyPassword": os.environ["KEY_PASSWORD"],
+                          # DevEco 加密串（配合 sign_dir/material 解密），不能放明文
+                          "storePassword": os.environ["STORE_PASSWORD_ENC"],
+                          "keyAlias": "key",
+                          "keyPassword": os.environ["KEY_PASSWORD_ENC"],
                           "signAlg": "SHA256withECDSA",
                           "profile": os.path.join(sign_dir, "oa.p7b"),
                           "certpath": os.path.join(sign_dir, "oa.cer"),
