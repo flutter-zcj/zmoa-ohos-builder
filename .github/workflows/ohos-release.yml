@@ -364,12 +364,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/out"
-          OUT="$RUNNER_TEMP/out/zmoa-${BUILD_NAME}-${BUILD_NUMBER}-${BUILD_ID}-signed.app"
-          cp "$PROJECT/ohos/build/outputs/default/ohos-default-signed.app" "$OUT"
+          # GitHub release 资产不允许 .app 扩展名，打包成 zip 上传（下载后解压即得 .app）
+          OUT="$RUNNER_TEMP/out/zmoa-${BUILD_NAME}-${BUILD_NUMBER}-${BUILD_ID}-signed.app.zip"
+          ( cd "$PROJECT/ohos/build/outputs/default" && zip -q -9 "$OUT" ohos-default-signed.app )
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
               --title "HarmonyOS .app 产物" \
-              --notes "zmoa HarmonyOS release 签名 .app 产物"
+              --notes "zmoa HarmonyOS release 签名 .app 产物（zip 包内为 ohos-default-signed.app）"
           fi
           gh release upload "$TAG" "$OUT" -R "$GITHUB_REPOSITORY" --clobber
           echo "已发布：$OUT"
