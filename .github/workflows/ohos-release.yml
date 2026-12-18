@@ -100,6 +100,24 @@ jobs:
           test -f "$PROJECT/pubspec.yaml"
           echo "源码已恢复到 $PROJECT"
 
+      # 离线 pub 依赖缓存：pub git 裸镜像（gitee/gitcode 直连不稳定，clone 常被 reset）
+      # + hosted 包缓存。恢复后用 flutter pub get --offline 完全离线解析，
+      # pub 的 checkout 会从本地镜像创建，不再访问 gitee/gitcode。
+      - name: Restore pub cache
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PC="$HOME/.pub-cache"
+          mkdir -p "$PC/git" "$PC/hosted"
+          D="$RUNNER_TEMP/pubcache"
+          mkdir -p "$D"
+          gh release download src-cache -R "$GITHUB_REPOSITORY" \
+            -p "pubcache-mirrors.tar.gz" -p "pubcache-hosted.tar.gz" -D "$D" --clobber
+          tar -xzf "$D/pubcache-mirrors.tar.gz" -C "$PC/git"
+          tar -xzf "$D/pubcache-hosted.tar.gz" -C "$PC/hosted"
+          echo "git mirrors: $(ls "$PC/git/cache" | wc -l | tr -d ' '), hosted pkgs: $(ls "$PC/hosted/pub.flutter-io.cn" | wc -l | tr -d ' ')"
+
       - name: Setup JDK 21
         uses: actions/setup-java@v4
         with:
@@ -306,9 +324,14 @@ jobs:
           }
           JSON
           flutter --version
+          # 先离线解析（缓存已在 Restore pub cache 步骤恢复）；失败则联网重试兜底
           for i in 1 2 3 4 5; do
             echo "=== flutter pub get（第 $i 次尝试）==="
-            if flutter pub get; then break; fi
+            if flutter pub get --offline; then break; fi
+            if [ "$i" -ge 3 ]; then
+              echo "离线解析失败，切换联网模式重试"
+              if flutter pub get; then break; fi
+            fi
             if [ "$i" -eq 5 ]; then echo "pub get 重试 5 次仍失败"; exit 1; fi
             sleep 30
           done
