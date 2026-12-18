@@ -185,16 +185,23 @@ jobs:
             sleep 30
           done
           [ "$OK" -eq 1 ] || { echo "flutter_flutter clone 重试 5 次仍失败"; exit 1; }
-          # 浅克隆没有 tag，flutter_tools 会把 SDK 版本算成 0.0.0-unknown，
-          # 导致 flutter pub get 版本求解失败（如 audioplayers 要求 >=3.3.0）。
+          echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
+          export PATH="$FLUTTER_DIR/bin:$PATH"
+          # 先跑一次 flutter --version：会触发 dart-sdk 下载和 flutter tool 首次构建。
+          # shared.sh 的 upgrade_flutter 在构建 tool 前会删除 bin/cache/flutter.version.json，
+          # tool 重建后会从 git 重新生成版本号——浅克隆无 tag 会写入 0.0.0-unknown，
+          # 所以版本文件必须等这步跑完之后再写。
+          flutter --version
           # 写入与本地一致的版本缓存，frameworkRevision 取实际 HEAD。
+          # （本地 SDK 为 oh-3.44.9-release 分支，frameworkVersion 3.52.0-0.1.pre / dart 3.12.2）
           mkdir -p "$FLUTTER_DIR/bin/cache"
-          cat > "$FLUTTER_DIR/bin/cache/flutter.version.json" <<'JSON'
+          REV=$(git -C "$FLUTTER_DIR" rev-parse HEAD)
+          cat > "$FLUTTER_DIR/bin/cache/flutter.version.json" <<JSON
           {
             "frameworkVersion": "3.52.0-0.1.pre",
             "channel": "[user-branch]",
             "repositoryUrl": "unknown source",
-            "frameworkRevision": "",
+            "frameworkRevision": "$REV",
             "frameworkCommitDate": "2026-12-15 15:53:38 +0800",
             "engineRevision": "5a2a6a42cce67f965cf540fcecf616faca624aa1",
             "engineCommitDate": "2026-07-31 18:31:59.000Z",
@@ -205,19 +212,7 @@ jobs:
             "flutterVersion": "3.52.0-0.1.pre"
           }
           JSON
-          REV=$(git -C "$FLUTTER_DIR" rev-parse HEAD)
-          python3 - "$FLUTTER_DIR/bin/cache/flutter.version.json" "$REV" <<'PY'
-          import json, sys
-          path, rev = sys.argv[1], sys.argv[2]
-          with open(path) as f:
-              data = json.load(f)
-          data["frameworkRevision"] = rev
-          with open(path, "w") as f:
-              json.dump(data, f, indent=2)
-          PY
-          echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
-          export PATH="$FLUTTER_DIR/bin:$PATH"
-          flutter --version
+          echo "flutter.version.json frameworkRevision=$REV"
 
       - name: Restore signing materials
         env:
@@ -290,6 +285,27 @@ jobs:
           # 清掉开发机遗留，让 flutter pub get / hvigor 用 runner 环境重新生成
           rm -f .flutter-plugins .flutter-plugins-dependencies ohos/local.properties
           rm -rf .dart_tool
+          # 兜底重写 flutter.version.json（若 tool 曾重建，文件会被毒化为 0.0.0-unknown）
+          FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+          echo "FLUTTER_ROOT=$FLUTTER_ROOT"
+          REV=$(git -C "$FLUTTER_ROOT" rev-parse HEAD)
+          cat > "$FLUTTER_ROOT/bin/cache/flutter.version.json" <<JSON
+          {
+            "frameworkVersion": "3.52.0-0.1.pre",
+            "channel": "[user-branch]",
+            "repositoryUrl": "unknown source",
+            "frameworkRevision": "$REV",
+            "frameworkCommitDate": "2026-12-15 15:53:38 +0800",
+            "engineRevision": "5a2a6a42cce67f965cf540fcecf616faca624aa1",
+            "engineCommitDate": "2026-07-31 18:31:59.000Z",
+            "engineContentHash": "b9499e4c25212536ba3a4eec4f5c1905fb3214fe",
+            "engineBuildDate": "2026-08-01 04:30:03.301",
+            "dartSdkVersion": "3.12.2",
+            "devToolsVersion": "2.57.0",
+            "flutterVersion": "3.52.0-0.1.pre"
+          }
+          JSON
+          flutter --version
           for i in 1 2 3 4 5; do
             echo "=== flutter pub get（第 $i 次尝试）==="
             if flutter pub get; then break; fi
